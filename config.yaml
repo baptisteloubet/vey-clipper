@@ -32,6 +32,17 @@ sources:
       - jltomy        # JLTomy
       - sura          # Sura
       - lasallemqs    # LasalleMQS (ajouté le 19/11)
+      # Ajoutés le 30/11 : top FR sur Grand Theft Auto VI (SullyGnome, 7 derniers jours).
+      - squeezie      # Squeezie
+      - gotaga        # Gotaga
+      - antoinedaniel # AntoineDaniel
+      - mistermv      # MisterMV
+      - wankilstudio  # WankilStudio
+      - michou        # Michou
+      - chowh1        # Chowh1
+      - mastersnakou  # MasterSnakou
+      - tonton        # Tonton
+      - zerator       # ZeratoR
     youtube: []     # @handles ou identifiants de chaîne, ex. ["@nomdelachaine"]
                     # Chaque chaîne coûte ~200 unités de quota YouTube par recherche.
   languages: ["fr"]
