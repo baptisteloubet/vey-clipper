@@ -1163,8 +1163,8 @@ class JustChattingTest(unittest.TestCase):
         a, b = cand(1, channel="a"), cand(2, channel="b")
         a.pool = [{"title": "il speedrun la mission", "views": 900}]
         b.pool = [{"title": "SA RÉACTION AU BUT DE MBAPPÉ", "views": 500}]
-        answer = json_answer('[{"id": "twitch:v1", "note": 3, "actu": false}, '
-                             '{"id": "twitch:v2", "note": 9, "actu": true}]')
+        answer = json_answer('{"lives": [{"id": 1, "note": 3, "actu": false}, '
+                             '{"id": "live 2", "note": 9, "actu": "true"}]}')
         session = FakeSession([("generativelanguage", answer)])
         judge = Judge({"GEMINI_API_KEY": "k"}, {"enabled": True, "max_candidates": 12, "topical_bonus": 1.5},
                       session=session)
@@ -1173,6 +1173,7 @@ class JustChattingTest(unittest.TestCase):
         self.assertEqual((ranked[0].appeal, ranked[0].topical), (9.0, True))
         self.assertAlmostEqual(ranked[0].score, 98 * 1.15 * 1.5)
         prompt = session.calls[0][1]["json"]["contents"][0]["parts"][0]["text"]
+        self.assertIn("- live 2 | b |", prompt)
         self.assertIn("SA RÉACTION AU BUT DE MBAPPÉ", prompt)
 
     def test_judge_failure_keeps_the_view_ranking(self):

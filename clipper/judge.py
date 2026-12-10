@@ -25,7 +25,8 @@ Pour chaque live : le streamer, la catégorie Twitch et les titres que les spect
 
 {lives}
 
-Rends UNIQUEMENT un tableau JSON, un objet par live : [{{"id": "...", "note": 0-10, "actu": true/false}}]
+Rends UNIQUEMENT un tableau JSON, un objet par live, "id" étant le numéro du live :
+[{{"id": 1, "note": 0-10, "actu": true/false}}]
 
 - "note" : potentiel viral auprès d'un public large.
   Haut : réaction forte, humour, clash, moment absurde ou émouvant, compréhensible sans contexte,
@@ -39,10 +40,10 @@ Rends UNIQUEMENT un tableau JSON, un objet par live : [{{"id": "...", "note": 0-
 
 def _lives(candidates):
     lines = []
-    for cand in candidates:
+    for number, cand in enumerate(candidates, 1):
         top = sorted(cand.pool or cand.clips or [], key=lambda c: -c.get("views", 0))[:6]
         titles = "; ".join(f"« {c.get('title') or '?'} » ({c.get('views', 0)} vues)" for c in top)
-        lines.append(f"- id {cand.key} | {cand.channel} | {cand.game or '?'} | {titles or cand.title}")
+        lines.append(f"- live {number} | {cand.channel} | {cand.game or '?'} | {titles or cand.title}")
     return "\n".join(lines)
 
 
@@ -58,7 +59,7 @@ class Judge:
         return bool(self.settings.get("enabled")) and bool(self.key)
 
     def ask(self, candidates):
-        """{clé du live: {"note", "actu"}} ; lève une erreur si la réponse est illisible."""
+        """{rang du live (0, 1…): {"note", "actu"}} ; lève une erreur si la réponse est illisible."""
         resp = self.http.post(
             GEMINI_API.format(model=self.model), timeout=60,
             headers={"x-goog-api-key": self.key, "Content-Type": "application/json"},
@@ -71,13 +72,20 @@ class Judge:
             data = json.loads(re.sub(r"^```(?:json)?|```$", "", raw.strip()).strip())
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise RuntimeError(f"réponse Gemini illisible ({exc})")
+        if isinstance(data, dict):   # {"lives": [...]} : le tableau est rangé sous une clé
+            data = next((v for v in data.values() if isinstance(v, list)), [])
         out = {}
-        for item in data if isinstance(data, list) else []:
+        for position, item in enumerate(data if isinstance(data, list) else []):
+            if not isinstance(item, dict):
+                continue
             try:
                 note = max(0.0, min(10.0, float(item["note"])))
             except (KeyError, TypeError, ValueError):
                 continue
-            out[str(item.get("id"))] = {"note": note, "actu": item.get("actu") is True}
+            digits = re.sub(r"\D", "", str(item.get("id", "")))
+            rank = int(digits) - 1 if digits else position   # sans numéro : l'ordre de la liste
+            if 0 <= rank < len(candidates):
+                out[rank] = {"note": note, "actu": str(item.get("actu")).lower() == "true"}
         return out
 
     def rank(self, candidates, log=print):
@@ -94,15 +102,14 @@ class Judge:
             log(f"[juge] classement par les vues gardé ({exc})")
             return candidates
         bonus = float(self.settings.get("topical_bonus") or 1)
-        for cand in head:
-            verdict = notes.get(cand.key)
+        for rank, cand in enumerate(head):
+            verdict = notes.get(rank)
             if not verdict:
                 continue
             cand.appeal, cand.topical = verdict["note"], verdict["actu"]
             cand.score *= (0.25 + verdict["note"] / 10) * (bonus if verdict["actu"] else 1)
-        judged = sum(1 for c in head if c.key in notes)
-        log(f"[juge] {judged} live(s) noté(s), dont {sum(1 for c in head if notes.get(c.key, {}).get('actu'))} "
-            f"sur un sujet du jour")
+        log(f"[juge] {len(notes)} live(s) noté(s) sur {len(head)}, dont "
+            f"{sum(1 for v in notes.values() if v['actu'])} sur un sujet du jour")
         chosen = {id(c) for c in head}
         rest = [c for c in candidates if id(c) not in chosen]
         return sorted(head, key=lambda c: -c.score) + rest
