@@ -14,6 +14,8 @@ DEFAULTS = {
         # {login} {hashtags} {account}. La 1re ligne de la description Drive reste le titre.
         # {account} = ACCOUNT_HANDLE (secret) ; sans lui, la ligne qui le cite est retirée.
         "caption_template": "{title}\n\n{credit}\n{hashtags}",
+        # Hashtags ajoutés selon la catégorie Twitch du clip, ex. {"Grand Theft Auto VI": ["#gta6"]}.
+        "hashtags_by_game": {},
     },
     "sources": {
         # Par défaut l'agent ne clippe QUE les chaînes listées ici (celles dont
@@ -37,6 +39,11 @@ DEFAULTS = {
             # Live dont un clip a moins de `fresh_hours` : monté même si le stock est plein
             # (dans la limite de `max_sources_per_day`). 0 = jamais.
             "fresh_hours": 0,
+            # Poids d'une catégorie dans le classement des lives (1 = neutre), ex. {"Grand Theft Auto VI": 0.5}.
+            "game_weights": {},
+            # Streamers FR en direct dans ces catégories (les N plus regardés) : leurs clips
+            # sont cherchés en plus des chaînes listées. 0 = seulement les chaînes listées.
+            "top_live_streamers": 0,
         },
         "youtube": {
             "enabled": True,
@@ -69,6 +76,17 @@ DEFAULTS = {
         # exploitable, la légende du montage est gardée telle quelle.
         "rewrite_captions": False,
         "caption_model": "",             # vide = GEMINI_MODEL, sinon le modèle du montage
+        # Classement des clips rendus : "score" = note du montage ; "attrait" = note donnée
+        # par l'IA de légende (compris sans contexte, réaction forte, sujet du jour).
+        "rank_by": "score",
+        "min_appeal": 0,                 # attrait (0-10) en dessous duquel un clip est écarté
+    },
+    # Juge des lives avant montage : l'IA note les titres des clips spectateurs de chaque live
+    # (compris par un public large, réaction forte, sujet d'actualité). Demande GEMINI_API_KEY.
+    "judge": {
+        "enabled": False,
+        "max_candidates": 12,            # lives notés par recherche (les mieux classés par les vues)
+        "topical_bonus": 1.5,            # multiplicateur d'un live qui parle d'un sujet du jour
     },
     "stats": {
         # Relevé des vues, réactions et abonnés gagnés de chaque clip publié par Buffer.
@@ -92,6 +110,11 @@ DEFAULTS = {
         # true = chaque clip monté est validé d'office (« À valider » → « Validé ») :
         # plus aucune relecture humaine avant publication. À n'activer que ponctuellement.
         "auto_approve": False,
+        # Plafond de publications sur 24 h par catégorie Twitch, ex. {"Grand Theft Auto VI": 1}.
+        "max_per_game_per_day": {},
+        # Catégorie YouTube des Shorts selon la catégorie Twitch ; à défaut, `youtube_category`.
+        "youtube_category": "20",        # 20 = Jeux vidéo, 24 = Divertissement, 17 = Sport
+        "youtube_categories": {},
     },
     "storage": {
         "kind": "drive",                 # drive | local

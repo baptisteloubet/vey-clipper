@@ -2,8 +2,9 @@
 
 Le montage écrit l'accroche et la légende comme si le streamer parlait (« J'ai
 ruiné ma partie »). Publiées par un compte de clips, elles doivent parler DU
-streamer : 3e personne, streamer et jeu nommés, contexte tiré des paroles du
-clip et de rien d'autre. Un appel Gemini par clip, avec la clé déjà utilisée
+streamer : 3e personne, streamer nommé, contexte tiré des paroles du
+clip et de rien d'autre. L'IA donne aussi une note d'attrait (0-10) qui sert à
+choisir les clips d'un montage (`clipping.rank_by: attrait`). Un appel Gemini par clip, avec la clé déjà utilisée
 par le montage.
 """
 import json
@@ -17,21 +18,26 @@ DEFAULT_MODEL = "gemini-3.1-flash-lite"   # celui qu'OpenShorts utilise pour cho
 PROMPT = """Tu écris la légende d'un clip vidéo publié par un compte de clips. Ce compte n'est PAS le streamer.
 
 Streamer : {channel}
-Jeu : {game}
+Catégorie Twitch du live : {game}
 Titre proposé par le montage : {title}
 Accroche proposée par le montage : {hook}
 {words}
 
-Rends UNIQUEMENT un objet JSON : {{"hook": "...", "context": "..."}}
+Rends UNIQUEMENT un objet JSON : {{"hook": "...", "context": "...", "attrait": 0-10}}
 
 Règles :
 - En français.
 - À la 3e personne : le streamer s'appelle {channel}. Jamais « je », « j' », « mon », « ma », « mes », « moi ».
-- "hook" : une seule phrase de 12 mots au plus, qui nomme {channel} et {game}.
+- "hook" : une seule phrase de 12 mots au plus, qui nomme {channel} et donne envie de rester.
 - "context" : une seule phrase qui dit ce qui se passe dans le clip. {basis}
+- Nomme un jeu vidéo seulement si les paroles ou le titre en parlent. « Just Chatting » n'est pas un jeu :
+  le streamer discute ou réagit (à un match, une vidéo, une actu). Ne parle jamais de GTA sans raison.
 - N'invente rien. Ne parle jamais du clip, des paroles ou de ce que tu ne sais pas : en cas de doute, reste général.
 - Ne prête aucune citation au streamer : pas de guillemets.
 - Pas de hashtag. Pas d'emoji dans "context".
+- "attrait" : de 0 à 10, la chance qu'un inconnu qui scrolle s'arrête et regarde jusqu'au bout.
+  Haut : réaction forte, humour, clash, moment absurde, sujet que tout le monde suit (foot, buzz, actu),
+  compréhensible sans contexte. Bas : moment de jeu technique, il faut connaître le streamer ou la partie.
 """
 
 WITH_WORDS = ('Paroles du clip (transcription automatique, elle peut contenir des erreurs) :\n"""{transcript}"""',
@@ -61,6 +67,14 @@ def check(texts, channel):
     if len(hook.split()) > 16 or len(context) > 300:
         return "trop long"
     return None
+
+
+def appeal(value):
+    """Note d'attrait (0-10) donnée par l'IA, None si absente ou illisible."""
+    try:
+        return max(0.0, min(10.0, float(value)))
+    except (TypeError, ValueError):
+        return None
 
 
 class CaptionWriter:
@@ -101,4 +115,5 @@ class CaptionWriter:
         problem = check(texts, channel)
         if problem:
             raise RuntimeError(f"réécriture refusée : {problem}")
+        texts["appeal"] = appeal(data.get("attrait"))
         return texts

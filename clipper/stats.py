@@ -96,14 +96,15 @@ def _num(value):
 def to_csv(state):
     out = io.StringIO()
     writer = csv.writer(out, delimiter=";")   # « ; » : s'ouvre tel quel dans un tableur en français
-    head = ["clip", "publié le", "streamer", "durée (s)", "note", "accroche"]
+    head = ["clip", "publié le", "streamer", "catégorie", "durée (s)", "note", "attrait", "accroche"]
     for platform in PLATFORMS:
         head += [f"{platform} {title}" for title, _ in COLUMNS]
         head += [f"{platform} vues à 24 h", f"{platform} vues à 72 h"]
     writer.writerow(head)
     for name, entry in sorted((state.get("stats") or {}).items(), key=lambda kv: kv[1]["published_at"]):
         row = [name, entry["published_at"][:16].replace("T", " "), entry.get("channel", ""),
-               _num(entry.get("seconds")), _num(entry.get("score")), entry.get("hook", "")]
+               entry.get("game", ""), _num(entry.get("seconds")), _num(entry.get("score")),
+               _num(entry.get("appeal")), entry.get("hook", "")]
         for platform in PLATFORMS:
             post = entry["posts"].get(platform) or {}
             metrics = post.get("metrics") or {}
@@ -155,7 +156,8 @@ def report(state):
         lines.append("Buffer relève les réseaux une fois par jour : les premiers chiffres "
                      "arrivent dans les 24 h qui suivent une publication.")
         return "\n".join(lines)
-    for title, key in (("Par streamer", lambda e: e.get("channel") or "?"),
+    for title, key in (("Par catégorie", lambda e: e.get("game") or "avant le 11/12"),
+                       ("Par streamer", lambda e: e.get("channel") or "?"),
                        ("Par durée", lambda e: _bucket_seconds(e.get("seconds"))),
                        ("Par note du montage", lambda e: _bucket_score(e.get("score")))):
         lines.append(f"\n{title}")

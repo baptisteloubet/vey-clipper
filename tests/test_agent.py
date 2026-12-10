@@ -50,7 +50,8 @@ class FakePublisher:
     def __init__(self):
         self.posts, self.fail = [], False
 
-    def publish(self, path, filename, title, caption):
+    def publish(self, path, filename, title, caption, **extra):
+        self.extra = extra
         if self.fail:
             raise RuntimeError("boom")
         self.posts.append((filename, title, caption, open(path, "rb").read()))
@@ -455,7 +456,7 @@ class AgentTest(unittest.TestCase):
         class DirectPublisher(FakePublisher):
             needs_public_url = True
 
-            def publish(self, path, filename, title, caption, video_url=None):
+            def publish(self, path, filename, title, caption, video_url=None, **extra):
                 events.append(video_url)
                 return super().publish(path, filename, title, caption)
         self.publisher = DirectPublisher()
@@ -495,7 +496,7 @@ class MeasuredPublisher(FakePublisher):
         super().__init__()
         self.asked, self.numbers = [], {}
 
-    def publish(self, path, filename, title, caption):
+    def publish(self, path, filename, title, caption, **extra):
         super().publish(path, filename, title, caption)
         n = len(self.posts)
         return {"buffer_posts": {"instagram": f"ig{n}", "tiktok": f"tt{n}"}}
@@ -529,15 +530,16 @@ class CaptionAndStatsTest(unittest.TestCase):
         agent = self.agent(NOW + timedelta(minutes=30), writer=fake)
         agent.run()
         clip = self.storage.list_clips("review")[0]
-        self.assertIn("streamer rate son braquage sur GTA VI", clip.description)
-        self.assertEqual(split_description(clip.description)[0], "streamer rate son braquage sur GTA VI")
+        # La légende reçoit la vraie catégorie Twitch du live, pas le nom du thème.
+        self.assertIn("streamer rate son braquage sur Grand Theft Auto VI", clip.description)
+        self.assertEqual(split_description(clip.description)[0], "streamer rate son braquage sur Grand Theft Auto VI")
         self.assertIn("Il perd tout en dix secondes.", clip.description)
         self.assertNotIn("J'ai ruiné", split_description(clip.description)[1])
-        self.assertEqual(fake.seen, [("streamer", "paroles de job1 clip 0", "GTA VI")])
+        self.assertEqual(fake.seen, [("streamer", "paroles de job1 clip 0", "Grand Theft Auto VI")])
         # Ce que la mesure croisera avec les vues est gardé avec le clip.
         info = agent.state["clips"][clip.name]
         self.assertEqual((info["seconds"], info["score"], info["hook"]),
-                         (32.5, 88.0, "streamer rate son braquage sur GTA VI"))
+                         (32.5, 88.0, "streamer rate son braquage sur Grand Theft Auto VI"))
 
     def test_a_refused_rewrite_keeps_the_caption_of_the_edit(self):
         self.agent().run()
@@ -578,7 +580,8 @@ class CaptionAndStatsTest(unittest.TestCase):
             rows = fh.read().splitlines()
         self.assertEqual(len(rows), 2)
         self.assertIn(";youtube vues;", rows[0])
-        self.assertTrue(rows[0].startswith("clip;publié le;streamer;durée (s);note;accroche;instagram vues;"))
+        self.assertTrue(rows[0].startswith("clip;publié le;streamer;catégorie;durée (s);note;attrait;accroche;instagram vues;"))
+        self.assertEqual(rows[1].split(";")[3], "Grand Theft Auto VI")
         cells = dict(zip(rows[0].split(";"), rows[1].split(";")))
         self.assertEqual((cells["streamer"], cells["durée (s)"], cells["note"]), ("streamer", "32.5", "88"))
         self.assertEqual((cells["instagram vues"], cells["instagram abonnés gagnés"], cells["instagram vues à 24 h"]),
@@ -626,7 +629,8 @@ class WriterTest(unittest.TestCase):
                                     '"context": "Il vend sa voiture par erreur."}\n```')
         clip = {"title": "J'ai tout perdu", "viral_hook_text": "J'ai ruiné ma partie"}
         self.assertEqual(made.rewrite(clip, self.SOURCE, "j'ai vendu la voiture", "GTA VI"),
-                         {"hook": "Anyme023 ruine sa partie de GTA VI 😭", "context": "Il vend sa voiture par erreur."})
+                         {"hook": "Anyme023 ruine sa partie de GTA VI 😭", "context": "Il vend sa voiture par erreur.",
+                          "appeal": None})
         url, kw = session.calls[0]
         self.assertIn("models/gemini-3.1-flash-lite:generateContent", url)
         self.assertEqual(kw["headers"]["x-goog-api-key"], "k")
@@ -1116,6 +1120,153 @@ class PublicLogsTest(unittest.TestCase):
             template = config.yaml.safe_load(fh)["theme"]["caption_template"]
         self.assertNotRegex(template, r"@[A-Za-z0-9_.]")        # seul « @{account} » est admis
         self.assertFalse(os.path.exists(os.path.join(root, "branding")))
+
+
+class JustChattingTest(unittest.TestCase):
+    """Test « réactions de streamers FR » du 11/12/26 : catégories, juge, attrait, plafonds, abonnés."""
+
+    def setUp(self):
+        AgentTest.setUp(self)
+        self.cfg["sources"]["twitch"]["game_names"] = ["Just Chatting", "Grand Theft Auto VI"]
+
+    def agent(self, now=NOW, writer=None, judge=None):
+        made = AgentTest.agent(self, now)
+        made.writer, made.judge = writer, judge
+        return made
+
+    def test_game_weight_and_top_live_streamers(self):
+        def clip(i, vod, views, game):
+            return {"id": f"c{i}", "video_id": vod, "vod_offset": 10 * i, "view_count": views, "duration": 30,
+                    "language": "fr", "broadcaster_name": f"S{vod}", "title": f"clip {i}",
+                    "url": f"https://www.twitch.tv/s{vod}/clip/x", "game_id": game}
+        clips = [clip(1, "1", 1000, "g6"), clip(2, "2", 800, "jc")]
+        session = FakeSession([("oauth2/token", {"access_token": "t"}),
+                               ("/games", {"data": [{"id": "g6", "name": "Grand Theft Auto VI"},
+                                                    {"id": "jc", "name": "Just Chatting"}]}),
+                               ("/streams", lambda kw: {"data": [{"user_id": "u9", "viewer_count": 5000}]}),
+                               ("/clips", {"data": clips, "pagination": {}})])
+        cfg = config.load(None, env={"TWITCH_CLIENT_ID": "id", "TWITCH_CLIENT_SECRET": "s"})
+        cfg["sources"]["youtube"]["enabled"] = False
+        cfg["sources"]["twitch"].update(game_names=["Grand Theft Auto VI", "Just Chatting"],
+                                        game_weights={"Grand Theft Auto VI": 0.5}, top_live_streamers=5)
+        found = discovery.discover(cfg, session=session, now=NOW)
+        # GTA compte moitié moins : 1000 × 0,5 < 800.
+        self.assertEqual([(c.game, c.score) for c in found], [("Just Chatting", 800.0), ("Grand Theft Auto VI", 500.0)])
+        asked = [kw.get("params") for url, kw in session.calls if "/clips" in url]
+        self.assertIn("u9", [p.get("broadcaster_id") for p in asked if isinstance(p, dict)])
+        streams = [kw["params"] for url, kw in session.calls if "/streams" in url]
+        self.assertTrue(all(p["language"] == "fr" and p["first"] == 5 for p in streams))
+        self.assertEqual(found[0].pool[0]["title"], "clip 2")   # titres gardés pour le juge
+
+    def test_judge_reorders_lives_and_rewards_topical_ones(self):
+        from clipper.judge import Judge
+        a, b = cand(1, channel="a"), cand(2, channel="b")
+        a.pool = [{"title": "il speedrun la mission", "views": 900}]
+        b.pool = [{"title": "SA RÉACTION AU BUT DE MBAPPÉ", "views": 500}]
+        answer = json_answer('[{"id": "twitch:v1", "note": 3, "actu": false}, '
+                             '{"id": "twitch:v2", "note": 9, "actu": true}]')
+        session = FakeSession([("generativelanguage", answer)])
+        judge = Judge({"GEMINI_API_KEY": "k"}, {"enabled": True, "max_candidates": 12, "topical_bonus": 1.5},
+                      session=session)
+        ranked = judge.rank([a, b], log=lambda m: None)
+        self.assertEqual([c.channel for c in ranked], ["b", "a"])
+        self.assertEqual((ranked[0].appeal, ranked[0].topical), (9.0, True))
+        self.assertAlmostEqual(ranked[0].score, 98 * 1.15 * 1.5)
+        prompt = session.calls[0][1]["json"]["contents"][0]["parts"][0]["text"]
+        self.assertIn("SA RÉACTION AU BUT DE MBAPPÉ", prompt)
+
+    def test_judge_failure_keeps_the_view_ranking(self):
+        from clipper.judge import Judge
+        session = FakeSession([("generativelanguage", {"candidates": []})])
+        judge = Judge({"GEMINI_API_KEY": "k"}, {"enabled": True}, session=session)
+        lives = [cand(1), cand(2)]
+        self.assertEqual(judge.rank(lives, log=lambda m: None), lives)
+
+    def test_judge_runs_before_the_montage(self):
+        calls = []
+
+        class Reverse:
+            configured = True
+
+            def rank(self, cands, log=print):
+                calls.append([c.video_id for c in cands])
+                return list(reversed(cands))
+        self.cfg["clipping"]["max_jobs_in_flight"] = 1
+        self.agent(judge=Reverse()).discover_and_submit()
+        self.assertEqual(calls, [["v1", "v2", "v3"]])                      # v4 : chaîne non autorisée ici
+        self.assertEqual([c.video_id for c in self.engine.submitted], ["v3"])
+
+    def test_clips_are_kept_by_appeal(self):
+        self.cfg["clipping"].update(rank_by="attrait", keep_best=2, min_appeal=5, min_score=70)
+        self.agent().run()
+        self.engine.jobs["job1"] = {"status": "completed", "result": {"clips": [
+            {"title": f"t{i}", "predicted_score": score, "start": 0, "end": 30, "video_url": f"/v/{i}.mp4"}
+            for i, score in enumerate([95, 90, 85, 60])]}}
+
+        class ByAppeal(FakeWriter):
+            def rewrite(self, clip, source, transcript, game):
+                self.seen.append(clip["title"])
+                appeal = {"t0": 2, "t1": 8, "t2": 6}[clip["title"]]
+                return {"hook": f"{source['channel']} {clip['title']}", "context": "Il réagit.", "appeal": appeal}
+        writer = ByAppeal()
+        agent = self.agent(NOW + timedelta(minutes=30), writer=writer)
+        agent.collect()
+        self.assertEqual(sorted(writer.seen), ["t0", "t1", "t2"])        # t3 : sous la note 70 du montage
+        kept = sorted(info["appeal"] for info in agent.state["clips"].values())
+        self.assertEqual(kept, [6, 8])                                     # t0 (2/10) écarté malgré sa note 95
+
+    def test_gta_is_capped_and_youtube_category_follows_the_game(self):
+        self.cfg["publishing"].update(auto_approve=True, max_per_run=10, max_per_game_per_day={"Grand Theft Auto VI": 1},
+                                      youtube_category="24", youtube_categories={"Grand Theft Auto VI": "20"})
+        self.found = [cand(1), cand(2), dataclasses.replace(cand(3), game="Just Chatting")]
+        self.cfg["clipping"]["max_jobs_in_flight"] = 3
+        self.cfg["clipping"]["max_sources_per_day"] = 3
+        self.cfg["publishing"]["min_per_day"] = 12        # stock à remplir : les trois lives sont montés
+        self.agent().run()
+        for job in ("job1", "job2", "job3"):
+            self.engine.finish(job, n=1)
+        agent = self.agent(NOW + timedelta(minutes=30))
+        agent.run()
+        games = [agent._clip_game(name) for name, *_ in self.publisher.posts]
+        self.assertEqual(sorted(games), ["Grand Theft Auto VI", "Just Chatting"])   # un seul GTA sur 24 h
+        self.assertEqual(len(self.storage.list_clips("approved")), 1)               # l'autre attend
+        names = {agent._clip_game(n): n for n, *_ in self.publisher.posts}
+        self.assertEqual(agent._youtube_category(names["Just Chatting"]), "24")
+        self.assertEqual(agent._youtube_category(names["Grand Theft Auto VI"]), "20")
+
+    def test_hashtags_follow_the_game(self):
+        self.cfg["theme"].update(hashtags=["#twitchfr"], hashtags_by_game={"Sports": ["#foot"]})
+        text = build_description(self.cfg, {"title": "But"}, {"channel": "Domingo", "platform": "twitch",
+                                                              "channel_key": "domingo", "game": "Sports"})
+        self.assertIn("#twitchfr #foot #domingo", text)
+
+    def test_followers_are_read_once_a_day(self):
+        from clipper import audience
+        buffer = BufferPublisher({"BUFFER_API_KEY": "b"})
+        buffer._channels, buffer.service_ids = {"youtube": "c1"}, {"youtube": "UCabc"}
+        publisher = type("P", (), {"buffer": buffer})()
+        session = FakeSession([("youtube/v3/channels", {"items": [{"statistics": {"subscriberCount": "42"}}]}),
+                               ("graph.instagram.com", {"followers_count": 7})])
+        state, env = {}, {"YOUTUBE_API_KEY": "k", "INSTAGRAM_ACCESS_TOKEN": "t"}
+        self.assertTrue(audience.snapshot(state, env, publisher, NOW, log=lambda m: None, session=session))
+        self.assertFalse(audience.snapshot(state, env, publisher, NOW + timedelta(hours=5), log=lambda m: None,
+                                           session=session))
+        self.assertEqual(state["audience"], [{"date": "2026-11-20", "youtube": 42, "instagram": 7}])
+        self.assertEqual(audience.to_csv(state).splitlines(),
+                         ["date;instagram abonnés;tiktok abonnés;youtube abonnés", "2026-11-20;7;;42"])
+
+    def test_writer_returns_the_appeal(self):
+        session = FakeSession([("generativelanguage", json_answer(
+            '{"hook": "Domingo hurle sur le but", "context": "Il réagit au match.", "attrait": 9}'))])
+        made = writer_mod.CaptionWriter({"GEMINI_API_KEY": "k"}, {"rewrite_captions": True}, session=session)
+        texts = made.rewrite({"title": "BUT"}, {"channel": "Domingo"}, "", "Just Chatting")
+        self.assertEqual(texts["appeal"], 9.0)
+        prompt = session.calls[0][1]["json"]["contents"][0]["parts"][0]["text"]
+        self.assertIn("Catégorie Twitch du live : Just Chatting", prompt)
+
+
+def json_answer(text):
+    return {"candidates": [{"content": {"parts": [{"text": text}]}}]}
 
 
 if __name__ == "__main__":

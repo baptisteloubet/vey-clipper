@@ -53,13 +53,13 @@ class BufferPublisher:
     DAILY_LIMIT = re.compile(r"maximum number of posts", re.IGNORECASE)
 
     @classmethod
-    def metadata(cls, platform, title):
+    def metadata(cls, platform, title, youtube_category=None):
         """Réglages propres à chaque réseau, joints au post ; None s'il n'en faut pas."""
         if platform == "instagram":
             return {"instagram": {"type": "reel", "shouldShareToFeed": True}}
         if platform == "youtube":
             # Un Short est une vidéo verticale de 3 min au plus : YouTube le classe tout seul.
-            return {"youtube": {"title": (title or "")[:100], "categoryId": cls.YOUTUBE_GAMING,
+            return {"youtube": {"title": (title or "")[:100], "categoryId": youtube_category or cls.YOUTUBE_GAMING,
                                 "privacy": "public", "madeForKids": False}}
         return None
     CREATE = ("mutation CreatePost($input: CreatePostInput!) { createPost(input: $input) { __typename "
@@ -71,6 +71,7 @@ class BufferPublisher:
         self.sleep = sleep
         self.sent = {}          # nom du clip → {plateforme: id du post Buffer}, gardé dans l'état
         self._channels = None
+        self.service_ids = {}   # réseau → identifiant du compte chez le réseau (YouTube : id de chaîne)
 
     @property
     def configured(self):
@@ -98,14 +99,16 @@ class BufferPublisher:
             found = {}
             for org in self._gql("query { account { organizations { id name } } }")["account"]["organizations"]:
                 org_id = re.sub(r"[^A-Za-z0-9_-]", "", org["id"])
-                listed = self._gql('query { channels(input: { organizationId: "%s" }) { id name service } }'
+                listed = self._gql('query { channels(input: { organizationId: "%s" }) { id name service serviceId } }'
                                    % org_id)["channels"]
                 for channel in listed:
-                    found.setdefault(str(channel.get("service") or "").lower(), channel["id"])
+                    service = str(channel.get("service") or "").lower()
+                    found.setdefault(service, channel["id"])
+                    self.service_ids.setdefault(service, channel.get("serviceId") or "")
             self._channels = found
         return self._channels
 
-    def publish(self, video_path, filename, title, caption, platforms, video_url=None):
+    def publish(self, video_path, filename, title, caption, platforms, video_url=None, youtube_category=None):
         done = self.sent.setdefault(filename, {})
         todo = [p for p in platforms if p not in done]   # un réseau déjà servi n'est jamais reposté
         if not todo:
@@ -122,7 +125,7 @@ class BufferPublisher:
             entry = {"text": caption or title, "channelId": channels[platform],
                      "schedulingType": "automatic", "mode": "shareNow", "needsApproval": False,
                      "assets": [{"video": {"url": url}}]}
-            extra = self.metadata(platform, title)
+            extra = self.metadata(platform, title, youtube_category)
             if extra:
                 entry["metadata"] = extra
             try:
@@ -361,10 +364,10 @@ class Publisher:
     def metrics(self, post_ids):
         return self.buffer.metrics(post_ids)
 
-    def publish(self, video_path, filename, title, caption, video_url=None):
+    def publish(self, video_path, filename, title, caption, video_url=None, youtube_category=None):
         if self.buffer.configured:
             return self.buffer.publish(video_path, filename, title, caption, list(self.publishing["platforms"]),
-                                       video_url=video_url)
+                                       video_url=video_url, youtube_category=youtube_category)
         direct, rest = self._routes()
         result = {}
         # Upload-Post d'abord : s'il échoue, rien n'est encore sorti sur Instagram

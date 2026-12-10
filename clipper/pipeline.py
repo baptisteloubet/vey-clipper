@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 
 import dataclasses
 
-from . import discovery, stats
+from . import audience, discovery, stats
 from .engine import EngineBusy, QuotaExceeded
 from .storage import split_description
 
@@ -75,6 +75,8 @@ def build_description(cfg, clip, source, rewritten=None):
     credit = theme["credit_line"].format(channel=channel, platform=source["platform"].capitalize(),
                                          login=login)
     tags = list(theme["hashtags"])
+    by_game = {str(k).lower(): v for k, v in (theme.get("hashtags_by_game") or {}).items()}
+    tags += [t for t in by_game.get(str(source.get("game") or "").lower(), []) if t not in tags]
     own = "#" + re.sub(r"[^a-z0-9_]", "", login.lower())
     if len(own) > 1 and own not in tags:
         tags.append(own)  # le streamer en hashtag : ses spectateurs retrouvent le clip
@@ -92,9 +94,10 @@ def build_description(cfg, clip, source, rewritten=None):
 
 
 class Agent:
-    def __init__(self, cfg, storage, engine, publisher, now=None, finder=None, writer=None):
+    def __init__(self, cfg, storage, engine, publisher, now=None, finder=None, writer=None, judge=None):
         self.cfg, self.storage, self.engine, self.publisher = cfg, storage, engine, publisher
         self.writer = writer
+        self.judge = judge
         self.now = now or _now()
         self.finder = finder or (lambda: discovery.discover(cfg, now=self.now))
         self.state = storage.load_state()
@@ -111,7 +114,7 @@ class Agent:
         """
         backup = self.storage.backup_state(f"{self.now:%Y-%m-%d-%H%M}")
         stats.backfill(self.state)   # les clips déjà publiés restent mesurés après la remise à zéro
-        kept = {k: self.state[k] for k in ("instagram", "stats", "stats_read_at") if k in self.state}
+        kept = {k: self.state[k] for k in ("instagram", "stats", "stats_read_at", "audience") if k in self.state}
         self.state = {"sources": {}, "clips": {}, "published": [], "leads": [],
                       "reset_at": self.now.isoformat(), **kept}
         self.save()
@@ -151,8 +154,17 @@ class Agent:
                     source.update(status="failed", error="montage sans réponse depuis 12 h")
                 continue
             clips = (job.get("result") or {}).get("clips") or []
-            kept = self._kept(clips)
             done = set(source.setdefault("clips_stored", []))
+            rewrites = {}
+            if self.cfg["clipping"].get("rank_by") == "attrait" and self.writer and self.writer.configured:
+                # Chaque clip au-dessus du seuil du montage est réécrit d'abord : l'IA de légende
+                # donne son attrait, et ce sont les plus attrayants qui sont gardés.
+                for index in sorted(self._kept(clips, best=False)):
+                    if index not in done:
+                        rewrites[index] = self._rewrite(clips[index], source, index)
+                kept = self._by_appeal(clips, rewrites)
+            else:
+                kept = self._kept(clips)
             for index, clip in enumerate(clips):
                 if index in done or index not in kept:
                     continue
@@ -164,7 +176,7 @@ class Agent:
                 # (live remonté plusieurs fois) donnent le même nom de fichier.
                 name = (f"{self.now:%Y-%m-%d}_{note}{slug(source.get('channel'), 20)}_{slug(title)}"
                         f"_{slug(key)[-6:]}-{index + 1}.mp4")
-                rewritten = self._rewrite(clip, source, index)
+                rewritten = rewrites[index] if index in rewrites else self._rewrite(clip, source, index)
                 description = build_description(self.cfg, clip, source, rewritten)
                 with tempfile.TemporaryDirectory() as tmp:
                     path = os.path.join(tmp, "clip.mp4")
@@ -175,6 +187,8 @@ class Agent:
                                              "channel": source.get("channel"),
                                              "added_at": self.now.isoformat(),
                                              "seconds": clip_seconds(clip), "score": score,
+                                             "game": source.get("game") or "",
+                                             "appeal": (rewritten or {}).get("appeal"),
                                              "hook": (rewritten or {}).get("hook")
                                                      or (clip.get("viral_hook_text") or "").strip()}
                 source["clips_stored"].append(index)
@@ -193,21 +207,39 @@ class Agent:
             words = ""
             if hasattr(self.engine, "transcript"):
                 words = self.engine.transcript(source["job_id"], clip, index)
-            return self.writer.rewrite(clip, source, words, self.cfg["theme"]["name"])
+            return self.writer.rewrite(clip, source, words, source.get("game") or self.cfg["theme"]["name"])
         except Exception as exc:
             self.log(f"[légende] {source.get('channel')} clip {index + 1} : légende du montage gardée ({exc})")
             return None
 
-    def _kept(self, clips):
+    def _kept(self, clips, best=True):
         """Indices des clips gardés : au-dessus de `min_score`, puis les `keep_best` mieux notés.
 
-        Un clip sans note n'est jamais écarté par le seuil.
+        Un clip sans note n'est jamais écarté par le seuil. `best=False` : le seuil seul.
         """
         c = self.cfg["clipping"]
         floor = c.get("min_score") or 0
         ranked = [i for i in range(len(clips))
                   if clip_score(clips[i]) is None or clip_score(clips[i]) >= floor]
         ranked.sort(key=lambda i: -(clip_score(clips[i]) or 0))  # tri stable : ordre du montage à égalité
+        if best and c.get("keep_best"):
+            ranked = ranked[:c["keep_best"]]
+        return set(ranked)
+
+    def _by_appeal(self, clips, rewrites):
+        """Indices gardés d'après l'attrait donné par l'IA de légende (`rank_by: attrait`).
+
+        `rewrites` : {indice: réécriture ou None}. Sous `min_appeal`, un clip est écarté ; un clip
+        sans attrait (réécriture en échec) passe derrière les autres, départagé par la note du montage.
+        """
+        c = self.cfg["clipping"]
+        floor = c.get("min_appeal") or 0
+
+        def appeal(i):
+            return (rewrites.get(i) or {}).get("appeal")
+
+        ranked = [i for i in rewrites if appeal(i) is None or appeal(i) >= floor]
+        ranked.sort(key=lambda i: (appeal(i) is not None, appeal(i) or 0, clip_score(clips[i]) or 0), reverse=True)
         if c.get("keep_best"):
             ranked = ranked[:c["keep_best"]]
         return set(ranked)
@@ -226,7 +258,7 @@ class Agent:
         self.copy_for_manual()  # retente les copies restées en échec
         self.expire_stale()
         approved = self.storage.list_clips("approved")
-        # Garde-fou : on ne publie que les clips d'un jeu du thème (GTA VI).
+        # Garde-fou : on ne publie que les clips des catégories suivies (`twitch.game_names`).
         games = {g.lower() for g in self.cfg["sources"]["twitch"]["game_names"]}
         kept = []
         for clip in approved:
@@ -255,6 +287,7 @@ class Agent:
             self.storage.move(clip, "approved", "published")  # déplacement resté en plan
         approved = [c for c in approved if c.name not in already]
         approved.sort(key=self._freshness_key, reverse=True)  # le plus frais sort en premier
+        approved = self._within_game_caps(approved, last_day)
         for clip in approved[:max(0, budget)]:
             title, caption = split_description(clip.description)
             title = title or os.path.splitext(clip.name)[0]
@@ -264,13 +297,14 @@ class Agent:
                     result = None
                     if pub_platforms:  # sinon : tout est posté à la main
                         self.storage.fetch(clip, "approved", path)
-                        result = self._send(clip, path, title, caption)
+                        result = self._send(clip, path, title, caption, self._youtube_category(clip.name))
             except Exception as exc:
                 self.log(f"[publication] {clip.name} : échec ({exc})")
                 self.state["clips"].setdefault(clip.name, {})["publish_error"] = str(exc)[:300]
                 continue
             # Enregistré avant le déplacement : un clip publié n'est jamais republié.
             record = {"name": clip.name, "at": self.now.isoformat(), "platforms": pub["platforms"],
+                      "game": self._clip_game(clip.name) or "",
                       "request_id": (result or {}).get("request_id"),
                       "instagram_media_id": (result or {}).get("instagram_media_id"),
                       "buffer_posts": (result or {}).get("buffer_posts")}
@@ -279,13 +313,40 @@ class Agent:
             self.state["published"].append(record)
             info = self.state["clips"].get(clip.name) or {}
             stats.register(self.state, clip.name, record["buffer_posts"], record["at"],
-                           {k: info.get(k) for k in ("channel", "seconds", "score", "hook")})
+                           {k: info.get(k) for k in ("channel", "seconds", "score", "hook", "game", "appeal")})
             self.save()
             self.storage.move(clip, "approved", "published")
             self.log(f"[publication] {clip.name} → {', '.join(pub['platforms']) or 'à la main uniquement'}")
             count += 1
         self.copy_for_manual()
         return count
+
+    def _within_game_caps(self, approved, last_day):
+        """Clips publiables sans dépasser `max_per_game_per_day` (24 h glissantes, par catégorie).
+
+        Un clip au-dessus du plafond reste dans « Validé » : il sortira plus tard ou sera périmé.
+        """
+        caps = {str(k).lower(): v for k, v in (self.cfg["publishing"].get("max_per_game_per_day") or {}).items()}
+        if not caps:
+            return approved
+        counts = {}
+        for record in last_day:
+            game = str(record.get("game") or "").lower()
+            counts[game] = counts.get(game, 0) + 1
+        kept = []
+        for clip in approved:
+            game = str(self._clip_game(clip.name) or "").lower()
+            if game in caps and counts.get(game, 0) >= caps[game]:
+                continue
+            counts[game] = counts.get(game, 0) + 1   # réservé : un seul passage peut en publier plusieurs
+            kept.append(clip)
+        return kept
+
+    def _youtube_category(self, name):
+        """Catégorie YouTube du Short, d'après la catégorie Twitch du clip."""
+        pub = self.cfg["publishing"]
+        cats = {str(k).lower(): v for k, v in (pub.get("youtube_categories") or {}).items()}
+        return str(cats.get(str(self._clip_game(name) or "").lower(), pub.get("youtube_category") or "20"))
 
     def _clip_age_hours(self, name):
         """Âge d'un clip (depuis le live d'origine) ; None s'il n'est pas suivi par l'agent."""
@@ -323,13 +384,14 @@ class Agent:
         source = self.state["sources"].get(info.get("source"), {})
         return source.get("fresh_at") or source.get("submitted_at") or info.get("added_at") or ""
 
-    def _send(self, clip, path, title, caption):
+    def _send(self, clip, path, title, caption, youtube_category=None):
         """Publie un clip ; s'il le faut, il est rendu public dans Drive juste le temps de l'envoi."""
+        extra = {"youtube_category": youtube_category} if youtube_category else {}
         if not getattr(self.publisher, "needs_public_url", False):
-            return self.publisher.publish(path, clip.name, title, caption)
+            return self.publisher.publish(path, clip.name, title, caption, **extra)
         url = self.storage.share(clip)
         try:
-            return self.publisher.publish(path, clip.name, title, caption, video_url=url)
+            return self.publisher.publish(path, clip.name, title, caption, video_url=url, **extra)
         finally:
             try:
                 self.storage.unshare(clip)
@@ -380,6 +442,9 @@ class Agent:
         read = stats.collect(self.state, self.publisher, self.now, self.cfg, self.log)
         if read:
             self.storage.save_report(stats.REPORT_NAME, stats.to_csv(self.state))
+        if (self.cfg.get("stats") or {}).get("enabled") and audience.snapshot(
+                self.state, self.cfg.get("env") or {}, self.publisher, self.now, self.log):
+            self.storage.save_report(audience.REPORT_NAME, audience.to_csv(self.state))
         return read
 
     # -------------------------------------------------------------- découverte
@@ -462,6 +527,8 @@ class Agent:
         eligible = [c for c in fresh if c.allowed or not only_allowed]
         # Pistes : chaînes qui marchent mais non autorisées → à contacter.
         self.state["leads"] = [c.to_dict() for c in fresh if c not in eligible][:20]
+        if not dry_run and self.judge is not None and getattr(self.judge, "configured", False):
+            eligible = self.judge.rank(eligible, self.log)
         if budget <= 0:
             # Stock plein ou montages du jour épuisés : seuls les lives tout juste clippés
             # passent, avec leur propre plafond, pour sortir vite.
@@ -491,7 +558,8 @@ class Agent:
                 continue
             sources[cand.key] = {**record, "status": "submitted", "job_id": job_id}
             self.save()
-            self.log(f"[montage] {cand.key} ({cand.channel}) envoyé : {cand.title[:60]}")
+            verdict = "" if cand.appeal is None else f" [juge {cand.appeal:.0f}/10{', actu' if cand.topical else ''}]"
+            self.log(f"[montage] {cand.key} ({cand.channel}, {cand.game or '?'}) envoyé{verdict} : {cand.title[:60]}")
             submitted += 1
         return submitted
 

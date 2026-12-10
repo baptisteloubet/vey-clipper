@@ -1,6 +1,7 @@
 """Découverte des vidéos à clipper.
 
-Twitch : les VOD du jeu que les spectateurs ont le plus clippées (Helix). On
+Twitch : les VOD des catégories suivies (Just Chatting, Sports, un jeu…) que les
+spectateurs ont le plus clippées (Helix). On
 envoie au montage les clips spectateurs les plus vus de la VOD, recollés : ils
 sont publics même quand la VOD est réservée aux abonnés.
 YouTube : les vidéos récentes qui prennent le plus de vues à l'heure (Data API).
@@ -35,6 +36,8 @@ class Candidate:
     part: int = 0            # 0 = 1er montage de la VOD, puis 1, 2… avec les clips suivants
     game: str = ""           # jeu de la source : seuls les jeux de `twitch.game_names` sont publiés
     fresh_at: str = ""       # Twitch : date du clip le plus récent de la VOD (ISO)
+    appeal: float = None     # note du juge (0-10), None si le live n'a pas été noté
+    topical: bool = False    # le juge y voit un sujet du jour (match, buzz, annonce…)
 
     @property
     def base_key(self):
@@ -77,6 +80,15 @@ def freshness(iso, now, tw):
     if not half or age is None:
         return 1.0
     return 0.5 ** (age / half)
+
+
+def game_weight(game, tw):
+    """Poids d'une catégorie Twitch dans le classement (`twitch.game_weights`), 1 par défaut."""
+    weights = {str(k).lower(): v for k, v in (tw.get("game_weights") or {}).items()}
+    try:
+        return float(weights.get(str(game or "").lower(), 1))
+    except (TypeError, ValueError):
+        return 1.0
 
 
 def pick_clips(clips, max_seconds):
@@ -147,6 +159,20 @@ class TwitchDiscovery:
                 break
         return clips
 
+    def _top_live(self, game_ids, languages, count):
+        """Identifiants des `count` streamers les plus regardés en direct dans ces catégories, par langue."""
+        if not count:
+            return []
+        found = []
+        for gid in sorted(game_ids):
+            for language in languages or [""]:
+                params = {"game_id": gid, "first": min(100, count), "type": "live"}
+                if language:
+                    params["language"] = language
+                found += self._get("streams", params).get("data", [])
+        found.sort(key=lambda s: -s.get("viewer_count", 0))
+        return list(dict.fromkeys(s["user_id"] for s in found if s.get("user_id")))[:count]
+
     def discover(self):
         src = self.cfg["sources"]
         tw = src["twitch"]
@@ -160,11 +186,18 @@ class TwitchDiscovery:
 
         clips = []
         logins = [_norm(n) for n in src["allowed_channels"].get("twitch") or []]
+        broadcasters = []
         if logins:
-            users = self._get("users", [("login", l) for l in logins[:100]]).get("data", [])
-            for user in users:
-                clips += [c for c in self._clips(since, broadcaster_id=user["id"])
-                          if c.get("game_id") in game_ids]
+            broadcasters = [u["id"] for u in self._get("users", [("login", l) for l in logins[:100]]).get("data", [])]
+        try:
+            live = self._top_live(game_ids, src["languages"], tw.get("top_live_streamers") or 0)
+        except Exception as exc:  # les chaînes listées et la recherche par catégorie suffisent
+            print(f"[twitch] streamers en direct indisponibles : {exc}")
+            live = []
+        broadcasters += [b for b in live if b not in broadcasters]
+        for broadcaster in broadcasters:
+            clips += [c for c in self._clips(since, broadcaster_id=broadcaster)
+                      if c.get("game_id") in game_ids]
         if not src["only_allowed_channels"]:
             for gid in game_ids:
                 clips += self._clips(since, game_id=gid)
@@ -186,18 +219,21 @@ class TwitchDiscovery:
                 continue
             first = max(vod_clips, key=lambda c: c.get("view_count", 0))
             pool = [{"url": c["url"], "offset": float(c["vod_offset"]),
-                     "duration": float(c.get("duration") or 30), "views": c.get("view_count", 0)}
+                     "duration": float(c.get("duration") or 30), "views": c.get("view_count", 0),
+                     "title": c.get("title", "")}
                     for c in vod_clips]
             picked = pick_clips(pool, max_seconds)
             fresh_at = max((c.get("created_at") or "" for c in vod_clips), default="")
             login = (first.get("broadcaster_login")
                      or re.sub(r".*twitch\.tv/([^/]+)/clip/.*", r"\1", first.get("url", "")))
+            game = game_names.get(first.get("game_id"), "")
             out.append(Candidate(
                 platform="twitch", video_id=vod_id, url=f"https://www.twitch.tv/videos/{vod_id}",
                 channel=first.get("broadcaster_name", ""), channel_key=_norm(login),
-                title=first.get("title", ""), score=float(views) * freshness(fresh_at, self.now, tw),
+                title=first.get("title", ""),
+                score=float(views) * freshness(fresh_at, self.now, tw) * game_weight(game, tw),
                 language=first.get("language", ""), clips=picked, pool=pool,
-                game=game_names.get(first.get("game_id"), ""), fresh_at=fresh_at))
+                game=game, fresh_at=fresh_at))
         return sorted(out, key=lambda c: -c.score)
 
 

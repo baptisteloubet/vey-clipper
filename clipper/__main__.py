@@ -8,6 +8,7 @@ from . import config as config_mod
 from . import redact
 from . import stats
 from .engine import OpenShortsEngine
+from .judge import Judge
 from .pipeline import Agent
 from .publisher import Publisher
 from .storage import make_storage
@@ -17,7 +18,8 @@ from .writer import CaptionWriter
 def build_agent(cfg):
     return Agent(cfg, make_storage(cfg), OpenShortsEngine(cfg["env"], cfg["clipping"]),
                  Publisher(cfg["env"], cfg["publishing"]),
-                 writer=CaptionWriter(cfg["env"], cfg["clipping"]))
+                 writer=CaptionWriter(cfg["env"], cfg["clipping"]),
+                 judge=Judge(cfg["env"], cfg.get("judge"), cfg["clipping"].get("caption_model")))
 
 
 def trial(agent, limit=3):
@@ -65,7 +67,7 @@ def trial(agent, limit=3):
             print(f"     avant : {redact.quiet(hook)}")
             try:
                 texts = agent.writer.rewrite({"title": title, "viral_hook_text": hook}, source, "",
-                                             agent.cfg["theme"]["name"])
+                                             info.get("game") or agent.cfg["theme"]["name"])
                 print(f"     après : {redact.quiet(texts['hook'])}")
                 print(f"             {redact.quiet(texts['context'])}")
             except Exception as exc:
@@ -73,6 +75,19 @@ def trial(agent, limit=3):
                 print(f"     ÉCHEC : {exc}")
     if agent.writer.configured and not seen:
         print("   aucun clip dans Drive pour essayer")
+    print("== Lives trouvés et notés par le juge (rien n'est monté)")
+    try:
+        lives = agent.finder()
+        if agent.judge is not None and agent.judge.configured:
+            lives = agent.judge.rank(lives, print)
+        for live in lives[:10]:
+            verdict = "non noté" if live.appeal is None else f"juge {live.appeal:.0f}/10{', actu' if live.topical else ''}"
+            print(f"   {live.channel[:20]:<20} {live.game[:20]:<20} score {live.score:>9.0f}  {verdict}")
+        if not lives:
+            print("   aucun live trouvé")
+    except Exception as exc:
+        ok = False
+        print(f"   ÉCHEC : {exc}")
     return 0 if ok else 1
 
 

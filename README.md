@@ -1,6 +1,6 @@
 # Vey Clipper
 
-Agent de clipping : il trouve les vidéos Twitch / YouTube qui marchent sur un thème (GTA VI au lancement), en fait des shorts verticaux montés, les dépose dans Google Drive pour validation, puis publie ceux que vous validez sur TikTok, Instagram Reels et YouTube Shorts.
+Agent de clipping : il trouve les vidéos Twitch / YouTube qui marchent sur un thème (GTA VI au lancement, réactions de streamers FR depuis le 11/12/26), en fait des shorts verticaux montés, les dépose dans Google Drive pour validation, puis publie ceux que vous validez sur TikTok, Instagram Reels et YouTube Shorts.
 
 Vous ne faites qu'une chose : regarder les clips dans Drive et déplacer ceux qui vous plaisent dans « Validé ».
 
@@ -32,7 +32,16 @@ Rien n'est jamais publié sans être passé par le dossier `2 - Validé`.
 
 **Clips de 20 à 45 secondes.** Tant que le compte grossit, on vise la rétention. La monétisation TikTok demande des vidéos d'une minute au moins, mais d'abord 10 000 abonnés : repasser `clip_min_seconds` / `clip_max_seconds` à 61-90 une fois ce seuil atteint.
 
-**Légende écrite pour le compte, pas pour le streamer.** Le montage écrit l'accroche à la première personne (« J'ai ruiné ma partie »), comme si le compte était le streamer. Avec `clipping.rewrite_captions`, l'agent demande à Gemini (même clé que le montage) une accroche et une phrase de contexte à la 3e personne, qui nomment le streamer et GTA VI et ne s'appuient que sur les paroles du clip. Une réponse à la 1re personne, sans le nom du streamer ou illisible est refusée : la légende du montage est alors gardée et la raison écrite dans le journal (`[légende] …`). L'accroche incrustée dans la vidéo reste celle du montage. La légende se termine par l'appel à s'abonner, puis le crédit.
+**Légende écrite pour le compte, pas pour le streamer.** Le montage écrit l'accroche à la première personne (« J'ai ruiné ma partie »), comme si le compte était le streamer. Avec `clipping.rewrite_captions`, l'agent demande à Gemini (même clé que le montage) une accroche et une phrase de contexte à la 3e personne, qui nomment le streamer et ne s'appuient que sur les paroles du clip. Une réponse à la 1re personne, sans le nom du streamer ou illisible est refusée : la légende du montage est alors gardée et la raison écrite dans le journal (`[légende] …`). L'accroche incrustée dans la vidéo reste celle du montage. La légende se termine par l'appel à s'abonner, puis le crédit.
+
+**Test « réactions de streamers FR » (depuis le 11/12/26, verdict le 24/12).** Les clips GTA VI plafonnaient vers 700 vues sur TikTok ; le seul clip qui a percé (16 500 vues) était Domingo qui réagit à un but de foot. L'agent suit donc les catégories Twitch Just Chatting et Sports, GTA VI gardé pour un clip publié par 24 h (`publishing.max_per_game_per_day`) et pesant moitié moins dans le classement (`twitch.game_weights`). En plus des chaînes listées, il cherche les clips des 20 streamers FR les plus regardés en direct dans ces catégories (`twitch.top_live_streamers`), sans exiger d'accord (`only_allowed_channels: false`).
+
+- **Juge avant montage** (`judge`) : un appel Gemini par recherche note les 12 meilleurs lives d'après les titres des clips spectateurs (compris sans contexte, réaction forte, sujet du jour). Score du live = vues × (0,25 + note/10), × 1,5 si c'est un sujet d'actualité. En cas d'échec, le classement par les vues est gardé.
+- **Clips choisis à l'attrait** (`clipping.rank_by: attrait`) : l'IA de légende donne à chaque clip une note de 0 à 10 ; les 3 plus attrayants sont gardés, ceux sous `min_appeal` (5) écartés. La note du montage (`min_score`, 70) ne sert plus que de garde-fou.
+- **Légendes fidèles** : l'IA reçoit la vraie catégorie du live et ne cite un jeu que si le clip en parle. Hashtags par catégorie (`theme.hashtags_by_game`), catégorie YouTube du Short par catégorie (`publishing.youtube_categories`).
+- **Essai** : `python -m clipper essai` affiche aussi les lives trouvés et la note du juge, sans rien monter.
+
+**Abonnés des comptes.** Une fois par jour, l'agent relève le nombre d'abonnés de la chaîne YouTube (YouTube Data API, chaîne trouvée par Buffer) et du compte Instagram (si `INSTAGRAM_ACCESS_TOKEN` est valide) dans `_agent/abonnes-comptes.csv`. TikTok n'a pas d'API ouverte : à relever à la main.
 
 **Mesure.** Deux fois par jour, l'agent lit dans Buffer les chiffres de chaque clip publié depuis moins de 7 jours : vues, réactions, commentaires, partages, enregistrements, abonnés gagnés (Instagram seulement) et durée moyenne de visionnage. Le relevé complet est le fichier `_agent/stats-clips.csv` du dossier Drive (un clip par ligne, avec son streamer, sa durée, sa note et son accroche ; les vues à 24 h et à 72 h sont gardées à part). `python -m clipper stats` affiche la synthèse : vues moyennes et abonnés gagnés par streamer, par durée et par note. Buffer ne relève les réseaux qu'une fois par jour : les premiers chiffres d'un clip arrivent dans les 24 h, et une case vide veut dire « pas encore de chiffre », pas zéro. Le suivi survit à une remise à zéro. Réglages : bloc `stats` de `config.yaml`.
 

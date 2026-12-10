@@ -3,8 +3,16 @@
 # Tout ce qui n'est pas précisé garde sa valeur par défaut (clipper/config.py).
 
 theme:
-  name: "GTA VI"
-  hashtags: ["#gta6", "#gtavi", "#gta6fr", "#twitchfr"]   # + le hashtag du streamer, ajouté seul
+  # Depuis le 11/12/26 : test « réactions de streamers FR » (Just Chatting au sens large) au lieu
+  # du 100 % GTA VI. Le seul clip qui a percé sur TikTok (16 500 vues, le 28/11) était Domingo
+  # qui réagit à un but de foot ; les clips GTA plafonnent vers 700 vues. Verdict le 24/12.
+  name: "Streamers FR"
+  hashtags: ["#twitchfr", "#streamerfr", "#clipfr"]   # + le hashtag du streamer, ajouté seul
+  # Ajoutés selon la catégorie Twitch du clip.
+  hashtags_by_game:
+    "Just Chatting": ["#reaction"]
+    "Sports": ["#foot", "#football"]
+    "Grand Theft Auto VI": ["#gta6", "#gtavi"]
   credit_line: "🎥 {channel} en live sur {platform}"
   # Légende : l'accroche du clip, une phrase de contexte (toutes deux écrites par l'IA
   # pour CE clip), le streamer, le compte, les hashtags. Champs possibles : {hook}
@@ -12,14 +20,16 @@ theme:
   # {account} = nom du compte de clips, lu dans le secret ACCOUNT_HANDLE : le dépôt est public,
   # le compte n'y est jamais nommé. Sans ce secret, la ligne qui cite {account} est retirée.
   # L'appel à s'abonner passe avant le crédit : c'est la ligne qui fait grossir le compte.
-  caption_template: "{hook} 🌴\n\n{description}\n\n⭐ Abonne-toi à @{account} : les meilleurs moments GTA VI FR chaque jour\n{credit}\n\n{hashtags}"
+  caption_template: "{hook}\n\n{description}\n\n⭐ Abonne-toi à @{account} : les meilleures réactions des streamers FR chaque jour\n{credit}\n\n{hashtags}"
 
 sources:
   # true  = l'agent ne clippe que les chaînes listées ci-dessous (celles qui
   #         vous ont donné leur accord) ; les autres sont remontées en « pistes ».
   # false = l'agent clippe toute vidéo GTA VI qui performe. À vos risques :
   #         voir « Droits » dans le README.
-  only_allowed_channels: true
+  # Depuis le 11/12 : false. Baptiste accepte de clipper sans accord préalable et de retirer
+  # un clip si un streamer le demande. La liste ci-dessous reste cherchée en priorité.
+  only_allowed_channels: false
   allowed_channels:
     # Créateurs GTA FR les plus clippés (classement YouTube 2026), logins vérifiés
     # sur l'API Twitch le 16/11/2026. Ne garder ici que ceux qui ont donné leur accord.
@@ -50,8 +60,13 @@ sources:
   interval_hours: 0.75              # délai minimal entre deux recherches : une par passage (toutes les heures)
   twitch:
     enabled: true
-    # GTA V retiré le 18/11 : les montages restent libres pour le lancement de minuit.
-    game_names: ["Grand Theft Auto VI"]
+    # Catégories suivies (et seules publiées). Depuis le 11/12 : Just Chatting et Sports d'abord,
+    # GTA VI gardé pour un clip par jour (il porte YouTube Shorts, notre meilleur réseau).
+    game_names: ["Just Chatting", "Sports", "Grand Theft Auto VI"]
+    game_weights:
+      "Grand Theft Auto VI": 0.5      # ses vues comptent moitié moins dans le classement des lives
+    # En plus des chaînes listées : les 20 streamers FR les plus regardés en direct dans ces catégories.
+    top_live_streamers: 20
     min_clip_views: 200
     # Depuis le 20/11 : on sort vite les lives du moment. Les vues d'un live comptent
     # moitié moins toutes les 6 h, et un live clippé il y a moins de 3 h est monté
@@ -78,7 +93,9 @@ clipping:
   keep_best: 3                      # les 3 mieux notés par l'IA arrivent dans « À valider »
   # Depuis le 20/11 : plus de relecture, donc un seuil. Sous 80, un clip n'est pas publié
   # (le premier montage du jour a donné 85, 82 et 78). À ajuster d'après `python -m clipper stats`.
-  min_score: 80
+  # Le 11/12 : 70. La note du montage ne prédit pas les vues (des clips notés 85 font 700 vues) :
+  # elle ne sert plus que de garde-fou, le choix se fait à l'attrait (ci-dessous).
+  min_score: 70
   # Clips courts tant que le compte grossit : la monétisation TikTok (vidéos d'une minute
   # au moins) demande d'abord 10 000 abonnés. Repasser à 61-90 une fois ce seuil atteint.
   clip_min_seconds: 20
@@ -92,6 +109,17 @@ clipping:
   # des paroles du clip (le montage écrit « J'ai ruiné ma partie », comme si le compte était
   # le streamer). L'accroche incrustée dans la vidéo, elle, reste celle du montage.
   rewrite_captions: true
+  # Depuis le 11/12 : les clips d'un montage sont choisis à l'attrait que leur donne l'IA de
+  # légende (compris sans contexte, réaction forte, sujet du jour), plus à la note du montage.
+  rank_by: "attrait"
+  min_appeal: 5                     # sous 5/10, le clip n'est pas publié
+
+# Depuis le 11/12 : avant chaque montage, l'IA note les lives d'après les titres des clips
+# spectateurs. Un live qui réagit à un sujet du jour (match, buzz, annonce) compte 1,5 fois plus.
+judge:
+  enabled: true
+  max_candidates: 12
+  topical_bonus: 1.5
 
 # Mesure : vues, réactions et abonnés gagnés de chaque clip, lus dans Buffer deux fois par
 # jour pendant 7 jours. Relevé complet : `_agent/stats-clips.csv` dans Drive ; synthèse par
@@ -115,6 +143,13 @@ publishing:
   manual_platforms: []              # réseaux postés à la main : chaque clip publié est copié dans « 5 - À poster »
   auto_approve: true                # depuis le 20/11 : chaque clip monté est publié sans relecture.
                                     # false = rien ne sort sans avoir été déplacé à la main dans « 2 - Validé ».
+  # Le 11/12 : GTA VI limité à 1 clip publié par 24 h pendant le test.
+  max_per_game_per_day:
+    "Grand Theft Auto VI": 1
+  youtube_category: "24"            # Divertissement (Just Chatting)
+  youtube_categories:
+    "Grand Theft Auto VI": "20"     # Jeux vidéo
+    "Sports": "17"                  # Sport
   tiktok_post_mode: "MEDIA_UPLOAD"  # arrive en brouillon dans l'app TikTok ; DIRECT_POST pour publier directement
 
 storage:
